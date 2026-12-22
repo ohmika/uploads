@@ -1,0 +1,37 @@
+name: Temporary decoder download
+on:
+  push:
+    branches:
+      - temp/fetch-apk-decoders-20261222
+    paths:
+      - .github/workflows/fetch-decoders-temp.yml
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download decoder binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tools
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 \
+            "https://github.com/ohmika/uploads/raw/refs/heads/main/apktool_3.0.3.jar" \
+            -o tools/apktool_3.0.3.jar
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 \
+            "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip" \
+            -o tools/jadx-1.5.7.zip
+          echo "Downloaded file sizes:"
+          wc -c tools/*
+          echo "SHA-256:"
+          sha256sum tools/*
+          unzip -t tools/jadx-1.5.7.zip >/dev/null
+          unzip -t tools/apktool_3.0.3.jar >/dev/null
+          zip -j decoder-tools.zip tools/apktool_3.0.3.jar tools/jadx-1.5.7.zip
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-tools
+          path: decoder-tools.zip
+          retention-days: 1
