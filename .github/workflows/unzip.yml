@@ -1,0 +1,83 @@
+name: Unzip uploads
+
+on:
+  push:
+    paths:
+      - "*.zip"
+      - "*.ZIP"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unzip-uploads
+  cancel-in-progress: false
+
+jobs:
+  unzip:
+    # Loop guard: never run on the bot's own commits (GITHUB_TOKEN pushes
+    # already don't trigger workflows; this is a second lock).
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract root ZIPs safely
+        shell: python
+        run: |
+          import os, stat, zipfile
+          from pathlib import Path
+
+          root = Path.cwd().resolve()
+          MAX_ENTRIES = 100_000
+          MAX_TOTAL = 2 * 1024**3  # 2 GiB uncompressed
+
+          zips = sorted(p for p in root.iterdir()
+                        if p.is_file() and p.suffix.lower() == ".zip")
+          for zpath in zips:
+              dest = (root / zpath.stem).resolve()
+              if dest.parent != root or dest.name in ("", ".", "..", ".git", ".github"):
+                  print(f"SKIP {zpath.name}: unsafe destination")
+                  continue
+              with zipfile.ZipFile(zpath) as zf:
+                  infos = zf.infolist()
+                  if len(infos) > MAX_ENTRIES:
+                      raise SystemExit(f"{zpath.name}: too many entries ({len(infos)})")
+                  total = sum(i.file_size for i in infos)
+                  if total > MAX_TOTAL:
+                      raise SystemExit(f"{zpath.name}: uncompressed too large ({total} bytes)")
+                  for info in infos:
+                      name = info.filename
+                      parts = Path(name).parts
+                      # Zip-slip / absolute / .git guards
+                      if (not name or name.startswith(("/", "\\"))
+                              or ".." in parts or ".git" in parts):
+                          raise SystemExit(f"{zpath.name}: unsafe entry {name!r}")
+                      mode = (info.external_attr >> 16) & 0xFFFF
+                      if stat.S_ISLNK(mode):
+                          raise SystemExit(f"{zpath.name}: symlink entry {name!r}")
+                      target = (dest / name).resolve()
+                      if target != dest and dest not in target.parents:
+                          raise SystemExit(f"{zpath.name}: entry escapes destination {name!r}")
+                      if info.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                      else:
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with zf.open(info) as src, open(target, "wb") as out:
+                              while chunk := src.read(1024 * 1024):
+                                  out.write(chunk)
+              print(f"OK {zpath.name} -> {dest.name}/")
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Stage everything except the ZIPs themselves (already tracked)
+          git add -A -- ':!*.zip' ':!*.ZIP'
+          if git diff --cached --quiet; then
+            echo "Nothing new to commit."
+            exit 0
+          fi
+          git commit -m "Unzip uploaded ZIP(s) [skip ci]"
+          git push
